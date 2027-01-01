@@ -794,6 +794,7 @@ public class Splitter
                         // Ideally the entire OBJR entry should be removed.
                         // Removing the OBJ entry is done to avoid potential page orphans
                         // from the annotation destination.
+                        // e.g. with file 382520.pdf
                         LOG.warn("An annotation OBJ that isn't in the page has been removed from the structure tree");
                         dstDict.removeItem(COSName.OBJ);
                     }
@@ -1021,6 +1022,13 @@ public class Splitter
     private void processAnnotations(PDPage dstPage) throws IOException
     {
         List<PDAnnotation> annotations = dstPage.getAnnotations();
+        if (dstPage.getCOSObject().containsKey(COSName.AA))
+        {
+            // remove additional actions to avoid possible page orphans.
+            // Contact us if you need something specific to stay.
+            LOG.warn("/AA entry (additional actions) removed from page by splitter");
+            dstPage.getCOSObject().removeItem(COSName.AA);
+        }
         if (annotations.isEmpty())
         {
             return;
@@ -1031,79 +1039,88 @@ public class Splitter
             // create a shallow clone
             COSDictionary clonedDict = new COSDictionary(annotation.getCOSObject());
             PDAnnotation annotationClone = PDAnnotation.createAnnotation(clonedDict);
+            if (annotationClone.getCOSObject().containsKey(COSName.AA))
+            {
+                // remove additional actions to avoid possible page orphans.
+                // Contact us if you need something specific to stay.
+                LOG.warn("/AA entry (additional actions) removed from annotation by splitter");
+                annotationClone.getCOSObject().removeItem(COSName.AA);
+            }
             annotDictMap.put(annotation.getCOSObject(), clonedDict);
             clonedAnnotations.add(annotationClone);
+            if (annotationClone instanceof PDAnnotationWidget)
+            {
+                PDAnnotationWidget widget = (PDAnnotationWidget) annotationClone;
+                PDDestination srcDestination = null;
+                PDAction action = cloneAndCleanAction(widget.getCOSObject().getCOSDictionary(COSName.A));
+                widget.setAction(action);
+                if (action instanceof PDActionGoTo)
+                {
+                    PDActionGoTo goToAction = (PDActionGoTo) action;
+                    try
+                    {
+                        srcDestination = goToAction.getDestination();
+                    }
+                    catch (IOException ex)
+                    {
+                        LOG.warn("GoToAction with incorrect destination in widget annotation on page {} is removed", currentPageNumber + 1, ex);
+                        widget.setAction(null);
+                    }
+                    PDPageDestination dstDestination = getDstDestination(srcDestination);
+                    if (dstDestination != null)
+                    {
+                        // assign destination clone
+                        ((PDActionGoTo) action).setDestination(dstDestination);
+                    }
+                }
+            }
             if (annotationClone instanceof PDAnnotationLink)
             {
                 PDAnnotationLink link = (PDAnnotationLink) annotationClone;
+                PDAction action = cloneAndCleanAction(link.getCOSObject().getCOSDictionary(COSName.A));
+                link.setAction(action);
                 PDDestination srcDestination = null;
-                try
+                if (action instanceof PDActionGoTo)
                 {
-                    srcDestination = link.getDestination();
-                }
-                catch (IOException ex)
-                {
-                    LOG.warn("Incorrect destination in link annotation on page {} is removed", currentPageNumber + 1, ex);
-                    link.setDestination(null);
-                }
-                PDAction action = null;
-                if (srcDestination == null)
-                {
-                    action = link.getAction();
-                    if (action instanceof PDActionGoTo)
+                    PDActionGoTo goToAction = (PDActionGoTo) action;
+                    try
                     {
-                        PDActionGoTo goToAction = (PDActionGoTo) action;
-                        try
-                        {
-                            srcDestination = goToAction.getDestination();
-                        }
-                        catch (IOException ex)
-                        {
-                            LOG.warn("GoToAction with incorrect destination in link annotation on page {} is removed", currentPageNumber + 1, ex);
-                            link.setAction(null);
-                        }
+                        srcDestination = goToAction.getDestination();
+                    }
+                    catch (IOException ex)
+                    {
+                        LOG.warn("GoToAction with incorrect destination in link annotation on page {} is removed",
+                                currentPageNumber + 1, ex);
+                        link.setAction(null);
                     }
                 }
-                if (srcDestination instanceof PDNamedDestination)
+                if (action == null)
                 {
-                    // PDFBOX-5840 / PDFBOX-6283: In a few cases, e.g. in PDFBOX-5840-410609.pdf
-                    // 0xAD becomes 0 so the name would no longer match the entry in the new
-                    // name tree, so we replace the name with the actual destination.
-                    String namedDestinationString = ((PDNamedDestination) srcDestination).getNamedDestination();
-                    if (namedDestinationString.contains("\000"))
+                    try
                     {
-                        srcDestination = sourceDocument.getDocumentCatalog().
-                                findNamedDestinationPage((PDNamedDestination) srcDestination);
+                        // "not permitted if an A entry is present"
+                        srcDestination = link.getDestination();
+                    }
+                    catch (IOException ex)
+                    {
+                        LOG.warn("Incorrect destination in link annotation on page {} is removed",
+                                currentPageNumber + 1, ex);
+                        link.setDestination(null);
                     }
                 }
-                if (srcDestination instanceof PDPageDestination)
+                PDPageDestination dstDestination = getDstDestination(srcDestination);
+                if (dstDestination != null)
                 {
-                    // preserve links to pages within the split result:
-                    // not fully possible here because we don't have the full target document yet.
-                    // However we're cloning as needed and remember what to do later.
-                    PDPage destinationPage = ((PDPageDestination) srcDestination).getPage();
-                    if (destinationPage != null)
+                    if (action != null)
                     {
-                        PDPageDestination dstDestination = clonePageDestination((PDPageDestination) srcDestination);
-
-                        // remember the destination to adjust / remove page later
-                        destToFixLists.get(destToFixLists.size() - 1).add(dstDestination);
-
-                        if (action != null)
-                        {
-                            // if action is not null, then the destination came from an action,
-                            // thus clone action as well, then assign destination clone, then action
-                            COSDictionary clonedActionDict = new COSDictionary(action.getCOSObject());
-                            PDActionGoTo dstAction =
-                                    (PDActionGoTo) PDActionFactory.createAction(clonedActionDict);
-                            dstAction.setDestination(dstDestination);
-                            link.setAction(dstAction);
-                        }
-                        else
-                        {
-                            // just assign destination clone
-                            link.setDestination(dstDestination);
-                        }
+                        // if action is not null, then the destination came from an action,
+                        // thus assign destination clone to it
+                        ((PDActionGoTo) action).setDestination(dstDestination);
+                    }
+                    else
+                    {
+                        // just assign destination clone
+                        link.setDestination(dstDestination);
                     }
                 }
             }
@@ -1123,6 +1140,14 @@ public class Splitter
         {
             if (annotation instanceof PDAnnotationMarkup)
             {
+                PDAnnotation annotationIRT = ((PDAnnotationMarkup) annotation).getInReplyTo();
+                if (annotationIRT != null)
+                {
+                    // "Both annotations shall be on the same page of the document."
+                    // anything else (not present in map) will be removed
+                    COSDictionary clonedIRTDict = annotDictMap.get(annotationIRT.getCOSObject());
+                    annotation.getCOSObject().setItem(COSName.IRT, clonedIRTDict);
+                }
                 PDAnnotationPopup annotationPopup = ((PDAnnotationMarkup) annotation).getPopup();
                 if (annotationPopup == null)
                 {
@@ -1161,6 +1186,61 @@ public class Splitter
             }
         }
         dstPage.setAnnotations(clonedAnnotations);
+    }
+
+    private PDPageDestination getDstDestination(PDDestination srcDestination) throws IOException
+    {
+        PDPageDestination dstDestination = null;
+        if (srcDestination instanceof PDNamedDestination)
+        {
+            // PDFBOX-5840 / PDFBOX-6283: In a few cases, e.g. in PDFBOX-5840-410609.pdf
+            // 0xAD becomes 0 so the name would no longer match the entry in the new
+            // name tree, so we replace the name with the actual destination.
+            String namedDestinationString = ((PDNamedDestination) srcDestination).getNamedDestination();
+            if (namedDestinationString.contains("\000"))
+            {
+                srcDestination = sourceDocument.getDocumentCatalog().
+                        findNamedDestinationPage((PDNamedDestination) srcDestination);
+            }
+        }
+        if (srcDestination instanceof PDPageDestination)
+        {
+            // preserve links to pages within the split result:
+            // not fully possible here because we don't have the full target document yet.
+            // However we're cloning as needed and remember what to do later.
+            PDPage destinationPage = ((PDPageDestination) srcDestination).getPage();
+            if (destinationPage != null)
+            {
+                dstDestination = clonePageDestination((PDPageDestination) srcDestination);
+                
+                // remember the destination to adjust / remove page later
+                destToFixLists.get(destToFixLists.size() - 1).add(dstDestination);
+            }
+        }
+        return dstDestination;
+    }
+
+    private PDAction cloneAndCleanAction(COSDictionary actionDict)
+    {
+        if (actionDict == null)
+        {
+            return null;
+        }
+        // clone action and reassign it
+        COSDictionary clonedActionDict = new COSDictionary(actionDict);
+        if (clonedActionDict.containsKey(COSName.NEXT))
+        {
+            LOG.warn("/Next entry removed from annotation action by splitter");
+            clonedActionDict.removeItem(COSName.NEXT);
+        }
+        PDAction clonedAction = PDActionFactory.createAction(clonedActionDict);
+        if (clonedAction == null)
+        {
+            // TODO: Rendition, SetOCGState, Trans, GoTo3DView, RichMediaExecute
+            // until then, create skeleton class
+            clonedAction = new PDAction(clonedActionDict) {};
+        }
+        return clonedAction;
     }
 
     /**

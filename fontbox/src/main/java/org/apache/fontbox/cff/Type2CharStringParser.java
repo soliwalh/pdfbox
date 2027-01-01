@@ -58,8 +58,9 @@ public class Type2CharStringParser
     }
 
     /**
-     * The given byte array will be parsed and converted to a Type2 sequence.
-     * 
+     * The given byte array will be parsed and converted to a Type2 sequence. To learn more, read
+     * the document "The Type 2 Charstring Format" from Adobe (Technical Note #5177).
+     *
      * @param bytes the given mapping as byte array
      * @param globalSubrIndex array containing all global subroutines
      * @param localSubrIndex array containing all local subroutines
@@ -117,12 +118,21 @@ public class Type2CharStringParser
         }
     }
 
-    private byte[] getSubrBytes(byte[][] subrIndex, GlyphData glyphData)
+    private byte[] getSubrBytes(byte[][] subrIndex, GlyphData glyphData) throws IOException
     {
-        int subrNumber = calculateSubrNumber(
-                (Integer) glyphData.sequence.remove(glyphData.sequence.size() - 1),
+        List<Object> sequence = glyphData.sequence;
+        if (sequence.isEmpty() || !(sequence.get(sequence.size() - 1) instanceof Integer))
+        {
+            throw new IOException("Subroutine call without an integer operand in font " + fontName);
+        }
+        int subrNumber = calculateSubrNumber((Integer) sequence.remove(sequence.size() - 1),
                 subrIndex.length);
-        return subrNumber < subrIndex.length ? subrIndex[subrNumber] : null;
+        if (subrNumber < 0 || subrNumber >= subrIndex.length)
+        {
+            throw new IOException("Subroutine index " + subrNumber + " is out of range [0, "
+                    + subrIndex.length + ") in font " + fontName);
+        }
+        return subrIndex[subrNumber];
     }
 
     private void processCallSubr(byte[][] globalSubrIndex, byte[][] localSubrIndex,
@@ -162,6 +172,11 @@ public class Type2CharStringParser
         glyphData.subrNesting++;
         parseSequence(subrBytes, globalSubrIndex, localSubrIndex, glyphData);
         glyphData.subrNesting--;
+        // the subroutine may be empty, with nothing left after removing the operand
+        if (glyphData.sequence.isEmpty())
+        {
+            return;
+        }
         Object lastItem = glyphData.sequence.get(glyphData.sequence.size() - 1);
         if (lastItem instanceof CharStringCommand
                 && Type2KeyWord.RET == ((CharStringCommand) lastItem).getType2KeyWord())
@@ -197,17 +212,19 @@ public class Type2CharStringParser
         case 23:
             glyphData.vstemCount += countNumbers(glyphData.sequence) / 2;
             return CharStringCommand.getInstance(b0);
-        case 12:
+        case 12: // escape, first byte of a two byte operator
             return CharStringCommand.getInstance(b0, input.readUnsignedByte());
         default:
             return CharStringCommand.getInstance(b0);
         }
     }
 
+    // see Table 1 Type 2 Charstring Encoding Values
     private Number readNumber(int b0, DataInput input) throws IOException
     {
         if (b0 == 28)
         {
+            // b0 = First byte of a 3-byte sequence specifying a number.
             return (int) input.readShort();
         }
         if (b0 >= 32 && b0 <= 246)
@@ -216,6 +233,7 @@ public class Type2CharStringParser
         }
         if (b0 >= 247 && b0 <= 250)
         {
+            // b0 = First byte of a 2-byte sequence specifying a number.
             int b1 = input.readUnsignedByte();
             return (b0 - 247) * 256 + b1 + 108;
         }
@@ -226,6 +244,7 @@ public class Type2CharStringParser
         }
         if (b0 == 255)
         {
+            // b0 = First byte of a 5-byte sequence specifying a number.
             short value = input.readShort();
             // 16.16 fixed point: the lower bytes are the fraction in units of 1/65536
             double fraction = input.readUnsignedShort() / 65536d;

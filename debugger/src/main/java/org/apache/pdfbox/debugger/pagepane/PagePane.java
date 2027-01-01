@@ -180,56 +180,58 @@ public class PagePane implements ActionListener, AncestorListener, MouseMotionLi
     {
         for (PDAnnotation annotation : page.getAnnotations())
         {
-            if (annotation instanceof PDAnnotationLink)
+            PDRectangle rectangle = annotation.getRectangle();
+            if (rectangle == null)
             {
-                collectLinkLocation((PDAnnotationLink) annotation);
+                continue;
             }
-        }
-    }
-
-    private void collectLinkLocation(PDAnnotationLink linkAnnotation)
-    {
-        PDRectangle rectangle = linkAnnotation.getRectangle();
-        if (rectangle == null)
-        {
-            return;
-        }
-        PDAction action = linkAnnotation.getAction();
-        if (action instanceof PDActionURI)
-        {
-            PDActionURI uriAction = (PDActionURI) action;
-            map.put(linkAnnotation, "URI: " + uriAction.getURI());
-            return;
-        }
-        PDDestination destination = null;
-        try
-        {
-            if (action instanceof PDActionGoTo)
+            PDAction action = null;
+            PDDestination destination = null;
+            try
             {
-                PDActionGoTo goToAction = (PDActionGoTo) action;
-                destination = goToAction.getDestination();
+                if (annotation instanceof PDAnnotationLink)
+                {
+                    action = ((PDAnnotationLink) annotation).getAction();
+                    if (action == null)
+                    {
+                        // /Dest not permitted if an A entry is present
+                        destination = ((PDAnnotationLink) annotation).getDestination();
+                    }
+                }
+                if (annotation instanceof PDAnnotationWidget)
+                {
+                    // e.g. in 011528.pdf, page 2
+                    action = ((PDAnnotationWidget) annotation).getAction();
+                }
+                if (action instanceof PDActionURI)
+                {
+                    PDActionURI uriAction = (PDActionURI) action;
+                    map.put(annotation, "URI: " + uriAction.getURI());
+                    continue;
+                }
+                if (action instanceof PDActionGoTo)
+                {
+                    PDActionGoTo goToAction = (PDActionGoTo) action;
+                    destination = goToAction.getDestination();
+                }
+                if (destination instanceof PDNamedDestination)
+                {
+                    destination = document.getDocumentCatalog().
+                            findNamedDestinationPage((PDNamedDestination) destination);
+                }
+                if (destination instanceof PDPageDestination)
+                {
+                    PDPageDestination pageDestination = (PDPageDestination) destination;
+                    int pageNum = pageDestination.retrievePageNumber();
+                    if (pageNum != -1)
+                    {
+                        map.put(annotation, "Page destination: " + (pageNum + 1));
+                    }
+                }
             }
-            else
+            catch (IOException ex)
             {
-                destination = linkAnnotation.getDestination();
-            }
-            if (destination instanceof PDNamedDestination)
-            {
-                destination = document.getDocumentCatalog().
-                        findNamedDestinationPage((PDNamedDestination) destination);
-            }
-        }
-        catch (IOException ex)
-        {
-            LOG.error(ex.getMessage(), ex);
-        }
-        if (destination instanceof PDPageDestination)
-        {
-            PDPageDestination pageDestination = (PDPageDestination) destination;
-            int pageNum = pageDestination.retrievePageNumber();
-            if (pageNum != -1)
-            {
-                map.put(linkAnnotation, "Page destination: " + (pageNum + 1));
+                LOG.error(ex.getMessage(), ex);
             }
         }
     }
@@ -528,7 +530,7 @@ public class PagePane implements ActionListener, AncestorListener, MouseMotionLi
             if (rectangle != null && rectangle.contains(x1, y1))
             {
                 String s = entry.getValue();
-                if (annotation instanceof PDAnnotationLink && s.startsWith("URI: "))
+                if (s.startsWith("URI: "))
                 {
                     currentURI = s.substring(5);
                     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR);
